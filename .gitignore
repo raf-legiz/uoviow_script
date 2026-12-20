@@ -1,0 +1,9 @@
+# Бэкапы и отчёты UOVIOW - содержат чувствительные файлы (shadow, ключи)
+backup-uoviow-ne-*/
+report-*.log
+
+# Ключи и секреты
+*.pem
+*.key
+id_*
+*_deploy
