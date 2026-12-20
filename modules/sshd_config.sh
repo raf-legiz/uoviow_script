@@ -1,4 +1,3 @@
-#!/usr/bin/env bash
 # ============================================================
 # modules/sshd_config.sh - пункт 3: усиление защиты sshd
 #
@@ -86,23 +85,26 @@ _sshd_neutralize_dropins() {
 }
 
 # ------------------------------------------------------------
-# _sshd_single_main_port ПОРТ ПОЯСНЕНИЕ
+# _sshd_single_main_directive ПАРАМЕТР ЗНАЧЕНИЕ ПОЯСНЕНИЕ
 #
-# В sshd_config допустимо несколько директив Port. change_line меняет
-# только первую найденную, поэтому после неё оставшиеся глобальные Port
-# нужно явно закомментировать, иначе sshd продолжит слушать старые порты.
-# Строки внутри Match (если они встретятся) не изменяются.
+# Имена параметров sshd регистронезависимы, но change_line ищет
+# регистрозависимо. После change_line этот проход оставляет ровно одно
+# нужное глобальное значение и комментирует конкурирующие директивы
+# независимо от регистра. Это важно и для Port (sshd может слушать
+# несколько портов), и для остальных параметров (первое значение побеждает).
+# Строки внутри Match не изменяются.
 # ------------------------------------------------------------
-_sshd_single_main_port() {
-    local port="$1" reason="$2"
+_sshd_single_main_directive() {
+    local key="$1" value="$2" reason="$3"
     local F="${SSHD_CONF:-/etc/ssh/sshd_config}"
     local tmp comment
     tmp="$(mktemp)" || { report "ОШИБКА: не удалось создать временный файл для $F"; return 1; }
-    comment="#UOVIOW [$RUN_STAMP]: $reason (в конфиге оставляется один глобальный Port)"
+    comment="#UOVIOW [$RUN_STAMP]: $reason (устраняется конфликтующая глобальная директива)"
 
-    if ! C="$comment" P="port $port" awk '
+    if ! C="$comment" K="$key" V="$key $value" awk '
         BEGIN {
-            want = tolower(ENVIRON["P"])
+            key = tolower(ENVIRON["K"])
+            want = tolower(ENVIRON["V"])
             gsub(/[ \t]+/, " ", want)
         }
         {
@@ -113,13 +115,15 @@ _sshd_single_main_port() {
             sub(/ $/, "", line)
         }
         line ~ /^match[ \t]/ { in_match = 1 }
-        !in_match && line ~ /^port([ \t=]|$)/ {
+        !in_match && line !~ /^#/ && line ~ ("^" key "([ \t=]|$)") {
             sub(/=/, " ", line)
             gsub(/[ \t]+/, " ", line)
-            if (line == want && !kept) {
-                kept = 1
-                print original
-                next
+            if (line == want) {
+                if (!kept) {
+                    kept = 1
+                    print original
+                    next
+                }
             }
             print ENVIRON["C"]
             print "#UOVIOW-ОТКЛЮЧЕНО: " original
@@ -139,7 +143,7 @@ _sshd_single_main_port() {
             report "ОШИБКА: не удалось записать $F"
             return 1
         fi
-        report "ОТКЛЮЧЕНЫ лишние глобальные директивы Port в $F"
+        report "ОТКЛЮЧЕНЫ конфликтующие глобальные директивы $key в $F"
     fi
     rm -f "$tmp"
 }
@@ -159,12 +163,16 @@ sshd_set() {
     change_line "$F" \
         "^[#[:space:]]*${key}([[:space:]]|=)" \
         "${key} ${value}" \
-        "$reason" || return 1
+        "$reason" || { _sshd_rollback; return 1; }
 
-    if [ "$(printf '%s' "$key" | tr '[:upper:]' '[:lower:]')" = port ]; then
-        _sshd_single_main_port "$value" "$reason" || return 1
-    fi
-    _sshd_neutralize_dropins "$key" "$value" "$reason" || return 1
+    _sshd_single_main_directive "$key" "$value" "$reason" || {
+        _sshd_rollback
+        return 1
+    }
+    _sshd_neutralize_dropins "$key" "$value" "$reason" || {
+        _sshd_rollback
+        return 1
+    }
     _SSHD_DESIRED+=("${key} ${value}")
 }
 
